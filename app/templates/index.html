@@ -87,6 +87,14 @@
       color: #445; margin: 8px 0;
     }
     code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; }
+    .ver {
+      display: inline-block; background: #e8eef6; color: #35506e;
+      border-radius: 4px; padding: 0 7px; font-size: 12px; font-weight: 700;
+    }
+    #workbenchMsg { margin-top: 12px; }
+    #previewStatus { margin-left: 4px; }
+    .row-actions { margin: 12px 0 0; }
+    .stale-line { font-family: ui-monospace, Menlo, Consolas, monospace; }
   </style>
 </head>
 <body>
@@ -142,13 +150,16 @@
     </div>
   </section>
 
-  <!-- 2. 试算 -->
+  <!-- 2. 试算工作台:取齐锁定批次 -> 反复调参预览 -> 保存为草稿 -->
   <section class="card">
-    <h2>② 勾选实验室并填写线性换算参数,试算平方和分解</h2>
+    <h2>② 试算工作台:选定实验室 → 一次取齐摘要(显示版号)→ 反复调参预览 → 保存为草稿</h2>
     <div class="formula">
       换算:旧量具 <code>X = a_old·x + b_old</code>,
       新量具 <code>Y = a_new·y + b_new</code>,差值 <code>d = Y − X</code>。
-      参数为本次核查单全局参数,对所有勾选实验室生效。
+      选定实验室后点「取齐」,从 SQLite <strong>一次</strong>取齐所选室已提交摘要并锁定本批、
+      显示各室版号;之后调参<strong>沿用这批数据</strong>按原口径显示完整结果,
+      仅在换室或点「主动重新取数」时才重新读摘要。预览<strong>不入库</strong>,
+      只有点「保存为草稿」才写单;参数或摘要变更后须等对应新结果显示,保存按钮才会放开。
     </div>
     <div class="grid grid-4">
       <label>a_old(旧量具斜率)<input type="number" step="any" id="p_a_old" value="1"></label>
@@ -156,12 +167,37 @@
       <label>a_new(新量具斜率)<input type="number" step="any" id="p_a_new" value="1"></label>
       <label>b_new(新量具截距)<input type="number" step="any" id="p_b_new" value="0"></label>
     </div>
-    <p style="margin:10px 0 4px"><label><input type="checkbox" id="chkAll"> 全选/全不选</label></p>
-    <div id="checkLabs" class="lab-list"></div>
-    <p style="margin:12px 0 0">
-      <button id="btnTrial">试算</button>
-      <span class="muted">试算生成草稿核查单,保存当时的实验室摘要快照与参数。</span>
+    <p style="margin:10px 0 4px">
+      <label><input type="checkbox" id="chkAll"> 全选/全不选</label>
+      <span class="muted" id="selectionHint"></span>
     </p>
+    <div id="checkLabs" class="lab-list"></div>
+
+    <p class="row-actions">
+      <button id="btnFetchBatch">取齐所选室摘要(一次读取)</button>
+      <button class="secondary" id="btnRefetchBatch">主动重新取数</button>
+      <span id="batchStatus" class="muted">尚未取数:勾选实验室后点「取齐所选室摘要」(勾选变化也会自动取齐)。</span>
+    </p>
+    <div id="batchBox" style="display:none">
+      <h3>本批锁定摘要(调参期间沿用,含各室版号)</h3>
+      <div class="lab-list" style="max-height:240px">
+        <table id="batchTable">
+          <thead><tr>
+            <th class="code">实验室</th><th>版号</th><th>n</th><th>Σx</th><th>Σy</th>
+            <th>Σx²</th><th>Σy²</th><th>Σxy</th><th>摘要更新时间</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <p class="row-actions">
+      <button id="btnPreview">计算完整结果</button>
+      <button class="success" id="btnSaveDraft" disabled>保存为草稿</button>
+      <span id="previewStatus" class="muted"></span>
+    </p>
+    <div id="workbenchMsg" class="msg"></div>
+
     <div id="trialResult" style="display:none">
       <div class="kv">
         <div class="box"><div class="k">总体平均差 d̄</div>
@@ -183,8 +219,8 @@
       </table>
       <p class="muted" id="decompNote"></p>
       <p style="margin-top:12px">
-        <button class="success" id="btnIssue">签发核查单</button>
-        <span id="draftInfo" class="muted"></span>
+        <button class="success" id="btnIssue" disabled>签发已保存草稿</button>
+        <span id="draftInfo" class="muted">当前预览尚未入库:确认结果与参数后,请点上方「保存为草稿」。</span>
       </p>
     </div>
   </section>
@@ -211,6 +247,26 @@
 const $ = (id) => document.getElementById(id);
 let currentDraftId = null;
 let currentSamples = null;
+
+function escHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/* 试算工作台状态:batch 是取数时锁定的本批摘要,调参预览只回传它,
+   不重新读库;previewSeq/fetchSeq 用于丢弃迟到响应。 */
+const work = {
+  batch: null,          // [{lab_code, version, n, sum_*, updated_at?}]
+  batchSig: "",
+  fetchSeq: 0,
+  previewSeq: 0,
+  previewBusy: false,
+  rendered: null,       // {pSig, bSig, result}
+  saveBusy: false,
+  saveBlocked: false,   // 保存被 409 拒绝后,必须重新取数才能再次保存
+  debounceTimer: null,
+};
 
 function showMsg(text, kind = "ok") {
   const el = $("globalMsg");
@@ -245,11 +301,11 @@ async function loadLabs() {
   tb.innerHTML = "";
   for (const lab of data.labs) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td class="code">${lab.lab_code}</td>`
+    tr.innerHTML = `<td class="code">${escHtml(lab.lab_code)}</td>`
       + `<td>${lab.n}</td><td>${fmt(lab.sum_x)}</td><td>${fmt(lab.sum_y)}</td>`
       + `<td>${fmt(lab.sum_xx)}</td><td>${fmt(lab.sum_yy)}</td>`
-      + `<td>${fmt(lab.sum_xy)}</td><td>v${lab.version}</td>`
-      + `<td>${lab.updated_at}</td>`;
+      + `<td>${fmt(lab.sum_xy)}</td><td><span class="ver">v${lab.version}</span></td>`
+      + `<td>${escHtml(lab.updated_at)}</td>`;
     tb.appendChild(tr);
   }
   renderCheckboxes(data.labs);
@@ -259,8 +315,10 @@ function renderCheckboxes(labs) {
   const box = $("checkLabs");
   if (!labs.length) {
     box.innerHTML = '<p class="muted" style="padding:10px">暂无实验室,请先上报或载入样例。</p>';
+    syncChkAll();
     return;
   }
+  const hadBoxes = box.querySelectorAll(".labChk").length > 0;
   const prev = new Set(
     [...box.querySelectorAll("input[type=checkbox]")].filter(c => c.checked)
       .map(c => c.value)
@@ -272,15 +330,18 @@ function renderCheckboxes(labs) {
   const tb = document.createElement("tbody");
   for (const lab of labs) {
     const tr = document.createElement("tr");
-    const checked = prev.size === 0 || prev.has(lab.lab_code);
-    tr.innerHTML = `<td><input type="checkbox" class="labChk" value="${lab.lab_code}"`
-      + (prev.size === 0 ? " checked" : (checked ? " checked" : "")) + "></td>"
-      + `<td class="code">${lab.lab_code}</td><td>${lab.n}</td>`
-      + `<td>v${lab.version}</td>`;
+    // 首次渲染默认全选;之后严格保留用户当前勾选(包括全部取消)
+    const checked = !hadBoxes || prev.has(lab.lab_code);
+    const code = escHtml(lab.lab_code);
+    tr.innerHTML = `<td><input type="checkbox" class="labChk" value="${code}"`
+      + (checked ? " checked" : "") + "></td>"
+      + `<td class="code">${code}</td><td>${lab.n}</td>`
+      + `<td><span class="ver">v${lab.version}</span></td>`;
     tb.appendChild(tr);
   }
   table.appendChild(tb);
   box.appendChild(table);
+  syncChkAll();
 }
 
 $("btnSubmitLab").addEventListener("click", async () => {
@@ -335,11 +396,7 @@ async function loadSamplesView() {
   }).join("");
 }
 
-/* ---------------- 试算 ---------------- */
-$("chkAll").addEventListener("change", (e) => {
-  document.querySelectorAll(".labChk").forEach(c => c.checked = e.target.checked);
-});
-
+/* ---------------- 试算工作台 ---------------- */
 function readParams() {
   const get = (id) => {
     const v = $(id).value;
@@ -354,22 +411,254 @@ function readParams() {
     a_new: get("p_a_new"), b_new: get("p_b_new"),
   };
 }
+function sigParams(p) {
+  return JSON.stringify([p.a_old, p.b_old, p.a_new, p.b_new]);
+}
+function sigBatch(labs) {
+  return JSON.stringify(labs.map(l => [l.lab_code, l.version, l.n,
+    l.sum_x, l.sum_y, l.sum_xx, l.sum_yy, l.sum_xy]));
+}
+function checkedCodes() {
+  return [...document.querySelectorAll(".labChk:checked")].map(c => c.value);
+}
+function syncChkAll() {
+  const boxes = [...document.querySelectorAll(".labChk")];
+  const chk = $("chkAll");
+  if (!boxes.length) { chk.checked = false; chk.indeterminate = false; return; }
+  const n = boxes.filter(c => c.checked).length;
+  chk.checked = n === boxes.length;
+  chk.indeterminate = n > 0 && n < boxes.length;
+}
+function setWorkbenchMsg(text, kind = "warn") {
+  const el = $("workbenchMsg");
+  if (!text) { el.className = "msg"; el.textContent = ""; return; }
+  el.textContent = text;
+  el.className = "msg show " + kind;
+}
+function setPreviewStatus(text, kind = "muted") {
+  const el = $("previewStatus");
+  el.textContent = text;
+  el.style.color = kind === "err" ? "var(--red)"
+    : kind === "ok" ? "var(--green)" : "";
+}
+function selectionMatchesBatch() {
+  const codes = checkedCodes();
+  if (!work.batch || codes.length !== work.batch.length) return false;
+  return codes.every(c => work.batch.some(l => l.lab_code === c));
+}
 
-$("btnTrial").addEventListener("click", async () => {
-  const codes = [...document.querySelectorAll(".labChk:checked")]
-    .map(c => c.value);
+/* 保存闸门:必须已有锁定批次、勾选与批次一致、参数合法、
+   且最后渲染的预览恰好对应当前参数与批次、无在途请求、未被 409 冻结。 */
+function updateSaveGate() {
+  const btn = $("btnSaveDraft");
+  if (!work.batch) { btn.disabled = true; return; }
+  let pSig = null;
+  try { pSig = sigParams(readParams()); } catch (e) { pSig = null; }
+  const fresh = !!work.rendered
+    && work.rendered.pSig === pSig
+    && work.rendered.bSig === work.batchSig
+    && selectionMatchesBatch();
+  btn.disabled = !pSig || !fresh || work.previewBusy
+    || work.saveBusy || work.saveBlocked;
+}
+
+function renderBatchTable(labs) {
+  const tb = $("batchTable").querySelector("tbody");
+  tb.innerHTML = labs.map(l =>
+    `<tr><td class="code">${escHtml(l.lab_code)}</td>`
+    + `<td><span class="ver">v${l.version}</span></td><td>${l.n}</td>`
+    + `<td>${fmt(l.sum_x)}</td><td>${fmt(l.sum_y)}</td>`
+    + `<td>${fmt(l.sum_xx)}</td><td>${fmt(l.sum_yy)}</td>`
+    + `<td>${fmt(l.sum_xy)}</td>`
+    + `<td class="code">${escHtml(l.updated_at || "—")}</td></tr>`
+  ).join("");
+}
+
+/* 取数:选定实验室后一条 SQL 一次取齐;换室(勾选变化)或主动重取才调用。
+   fetchSeq 保证快速连续触发时只有最新批次会落地。 */
+async function fetchBatch() {
+  const codes = checkedCodes();
+  if (!codes.length) { showMsg("请至少勾选一个实验室", "err"); return; }
+  const seq = ++work.fetchSeq;
+  $("batchStatus").textContent = "正在从 SQLite 一次取齐所选室摘要…";
+  try {
+    const data = await api("/api/trial/fetch", {
+      method: "POST", body: JSON.stringify({ lab_codes: codes }),
+    });
+    if (seq !== work.fetchSeq) {
+      console.debug("丢弃迟到的取数响应 #", seq, "最新 #", work.fetchSeq);
+      return;
+    }
+    const oldVersion = new Map((work.batch || []).map(l => [l.lab_code, l.version]));
+    work.batch = data.labs;
+    work.batchSig = sigBatch(data.labs);
+    work.saveBlocked = false;
+    renderBatchTable(data.labs);
+    $("batchBox").style.display = "block";
+
+    const changed = data.labs.filter(l =>
+      oldVersion.has(l.lab_code) && oldVersion.get(l.lab_code) !== l.version);
+    let status = `已取齐 ${data.labs.length} 室摘要(服务端取数时间 ${data.fetched_at}),`
+      + "版号:" + data.labs.map(l => `${escHtml(l.lab_code)} v${l.version}`).join("、")
+      + "。调参将沿用此批,不再重读摘要。";
+    $("batchStatus").innerHTML = status;
+    if (changed.length) {
+      setWorkbenchMsg(
+        "检测到所选室已成功换报,本次重取已拿到新版本并按新摘要重算:\n"
+        + changed.map(l => `• ${l.lab_code}:v${oldVersion.get(l.lab_code)} → v${l.version}`).join("\n")
+        + "\n请确认下方新结果后再保存。", "warn");
+    } else {
+      setWorkbenchMsg("");
+    }
+    await runPreview();
+  } catch (e) {
+    if (seq !== work.fetchSeq) return;
+    $("batchStatus").textContent = "取数失败:" + e.message;
+    setWorkbenchMsg("取数失败:" + e.message, "err");
+    showMsg(e.message, "err");
+    updateSaveGate();
+  }
+}
+
+/* 预览:把锁定批次回传服务端按原口径完整计算;只算不入库。
+   previewSeq 丢弃乱序/迟到响应,确保屏幕上永远是最后一次参数对应的结果。 */
+async function runPreview() {
+  if (!work.batch) {
+    setPreviewStatus("请先取齐所选室摘要", "err");
+    updateSaveGate();
+    return;
+  }
+  let params;
+  try { params = readParams(); } catch (e) {
+    work.rendered = null;
+    setPreviewStatus(e.message, "err");
+    updateSaveGate();
+    return;
+  }
+  const seq = ++work.previewSeq;
+  const pSig = sigParams(params);
+  const bSig = work.batchSig;
+  work.previewBusy = true;
+  setPreviewStatus(`正在按锁定的 ${work.batch.length} 室摘要计算完整结果…(请求 #${seq})`);
+  updateSaveGate();
+  try {
+    const data = await api("/api/trial/preview", {
+      method: "POST",
+      body: JSON.stringify({ labs: work.batch, params }),
+    });
+    if (seq !== work.previewSeq) {
+      console.debug("丢弃迟到的预览响应 #", seq, "最新 #", work.previewSeq);
+      return; // 迟到的结果不得覆盖当前结果
+    }
+    work.rendered = { pSig, bSig, result: data.result };
+    renderTrial(data);
+    $("trialResult").style.display = "block";
+    setPreviewStatus(
+      `新结果已显示(请求 #${seq}):沿用本批 ${data.labs.length} 室摘要、`
+      + "口径与原试算一致;当前结果与参数对应,可以保存。", "ok");
+  } catch (e) {
+    if (seq !== work.previewSeq) return;
+    work.rendered = null;
+    setPreviewStatus("预览失败:" + e.message, "err");
+    setWorkbenchMsg("预览失败:" + e.message, "err");
+  } finally {
+    if (seq === work.previewSeq) {
+      work.previewBusy = false;
+      updateSaveGate();
+    }
+  }
+}
+
+/* 保存为草稿:服务端做版本闸门并重算入库;前端仅在新结果已显示时放开按钮。 */
+$("btnSaveDraft").addEventListener("click", async () => {
+  if ($("btnSaveDraft").disabled) return;
   let params;
   try { params = readParams(); } catch (e) { showMsg(e.message, "err"); return; }
+  work.saveBusy = true;
+  updateSaveGate();
   try {
-    const data = await api("/api/trial", {
+    const data = await api("/api/drafts", {
       method: "POST",
-      body: JSON.stringify({ lab_codes: codes, params }),
+      body: JSON.stringify({ params, labs: work.batch }),
     });
     currentDraftId = data.sheet_id;
-    renderTrial(data);
-    showMsg(`试算完成,草稿核查单 ${data.sheet_id} 已生成。确认无误后可签发。`, "ok");
+    $("btnIssue").disabled = false;
+    $("draftInfo").textContent = `已保存草稿单号:${data.sheet_id}(单内摘要/参数/结果与当前预览一致),可在下方签发。`;
+    setWorkbenchMsg("✅ " + data.message, "ok");
+    showMsg(data.message, "ok");
     await loadSheets();
-  } catch (e) { showMsg(e.message, "err"); }
+  } catch (e) {
+    if (e.status === 409 && e.body && e.body.stale) {
+      // 所选室取数后成功换报:指出变动实验室并提示重取,本次不建单
+      work.saveBlocked = true;
+      const lines = e.body.stale.map(s => s.trial_version != null
+        ? `• ${s.lab_code}:取数时 v${s.trial_version},当前 v${s.current_version}`
+        : `• ${s.lab_code}:${s.reason}`);
+      setWorkbenchMsg(
+        "保存被拒,本次未建单。变动的实验室:\n" + lines.join("\n")
+        + "\n请点「主动重新取数」(或重新勾选换室)获取最新摘要,"
+        + "等对应的新结果显示后再保存。\n"
+        + "注:未选实验室换报、或换报被退回(版本不变)不影响保存。", "err");
+      showMsg("所选实验室已成功换报,保存被拒且未建单,请重新取数。", "err");
+      await loadLabs(); // 刷新①区与勾选表中的当前版号
+    } else {
+      setWorkbenchMsg("保存失败:" + e.message, "err");
+      showMsg(e.message, "err");
+    }
+  } finally {
+    work.saveBusy = false;
+    updateSaveGate();
+  }
+});
+
+$("btnFetchBatch").addEventListener("click", () => fetchBatch());
+$("btnRefetchBatch").addEventListener("click", () => fetchBatch());
+$("btnPreview").addEventListener("click", () => {
+  clearTimeout(work.debounceTimer);
+  runPreview();
+});
+
+/* 勾选变化:同步全选框;与锁定批次不一致(换室)时自动重新取数。
+   事件委托在稳定的 #checkLabs 容器上,重渲染勾选表不丢监听。 */
+$("checkLabs").addEventListener("change", (e) => {
+  if (!e.target.classList.contains("labChk")) return;
+  syncChkAll();
+  updateSaveGate();
+  const codes = checkedCodes();
+  const batchCodes = work.batch ? work.batch.map(l => l.lab_code) : [];
+  const same = codes.length === batchCodes.length
+    && codes.every(c => batchCodes.includes(c));
+  if (!same) {
+    if (codes.length) {
+      $("batchStatus").textContent = "勾选的实验室与已锁定批次不一致(换室),正在重新从 SQLite 取齐…";
+      fetchBatch();
+    } else {
+      work.rendered = null;
+      setPreviewStatus("未勾选任何实验室,无法取数/预览。", "err");
+      updateSaveGate();
+    }
+  }
+});
+$("chkAll").addEventListener("change", (e) => {
+  document.querySelectorAll(".labChk").forEach(c => { c.checked = e.target.checked; });
+  syncChkAll();
+  const codes = checkedCodes();
+  const batchCodes = work.batch ? work.batch.map(l => l.lab_code) : [];
+  const same = codes.length === batchCodes.length
+    && codes.every(c => batchCodes.includes(c));
+  updateSaveGate();
+  if (!same && codes.length) fetchBatch();
+  if (!codes.length) { work.rendered = null; updateSaveGate(); }
+});
+
+/* 参数调参:防抖自动预览;任何输入立即让保存闸门关闭,直到新结果回来。 */
+["p_a_old", "p_b_old", "p_a_new", "p_b_new"].forEach((id) => {
+  $(id).addEventListener("input", () => {
+    updateSaveGate();
+    setPreviewStatus("参数已修改,将沿用锁定批次重新计算…");
+    clearTimeout(work.debounceTimer);
+    work.debounceTimer = setTimeout(() => { runPreview(); }, 280);
+  });
 });
 
 function renderTrial(data) {
@@ -407,30 +696,51 @@ function renderTrial(data) {
   $("decompNote").textContent =
     "恒等关系:各室室内贡献之和 = SS_within,"
     + "各室室间贡献之和 = SS_between,两者相加 = SS_total。" + fLine;
-  $("draftInfo").textContent = `当前草稿单号:${data.sheet_id}`;
-  $("btnIssue").disabled = false;
+  // 注意:预览只渲染结果,不代表已入库;签发按钮由「保存为草稿」成功后放开。
 }
 
-/* ---------------- 签发 ---------------- */
-$("btnIssue").addEventListener("click", async () => {
-  if (!currentDraftId) return;
+/* ---------------- 签发(②区已保存草稿与③区列表共用) ---------------- */
+function staleIssueText(e) {
+  const stale = e.body && e.body.stale ? e.body.stale : [];
+  return e.message + "\n变化实验室:" + stale.map(s =>
+    s.trial_version != null
+      ? `${s.lab_code}(v${s.trial_version} → v${s.current_version})`
+      : `${s.lab_code}(${s.reason || "记录异常"})`
+  ).join("、")
+    + "\n请在②区重新取数并保存新草稿后再签发(未选实验室换报不影响本单)。";
+}
+
+async function issueSheet(sheetId) {
   try {
-    const data = await api(`/api/sheets/${currentDraftId}/issue`,
-      { method: "POST" });
+    const data = await api(`/api/sheets/${sheetId}/issue`, { method: "POST" });
     showMsg(`核查单 ${data.sheet_id} 已签发,时间 ${data.issued_at}。`
       + "旧单可凭单号用原摘要与参数复算。", "ok");
-    currentDraftId = null;
-    $("btnIssue").disabled = true;
+    if (currentDraftId === sheetId) {
+      currentDraftId = null;
+      $("btnIssue").disabled = true;
+      $("draftInfo").textContent = `草稿 ${sheetId} 已签发。`;
+    }
     await loadSheets();
+    return true;
   } catch (e) {
     if (e.status === 409 && e.body && e.body.stale) {
-      showMsg(e.message + "\n变化实验室:" + e.body.stale.map(s =>
-        `${s.lab_code}(v${s.trial_version} → v${s.current_version})`
-      ).join("、") + "\n请重新试算后再签发(未选实验室换报不影响本单)。", "err");
+      showMsg(staleIssueText(e), "err");
+      if (currentDraftId === sheetId) {
+        setWorkbenchMsg("签发被拒,变动实验室:\n"
+          + e.body.stale.map(s => `• ${s.lab_code}`
+            + (s.trial_version != null
+              ? `:v${s.trial_version} → v${s.current_version}` : "")).join("\n")
+          + "\n请重新取数并保存新草稿。", "err");
+      }
     } else {
       showMsg(e.message, "err");
     }
+    return false;
   }
+}
+
+$("btnIssue").addEventListener("click", () => {
+  if (currentDraftId) issueSheet(currentDraftId);
 });
 
 /* ---------------- 核查单 ---------------- */
@@ -441,17 +751,25 @@ async function loadSheets() {
     '<tr><td colspan="5" class="muted">暂无核查单</td></tr>';
   for (const s of data.sheets) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td class="code">${s.sheet_id}</td>`
+    const sid = escHtml(s.sheet_id);
+    const issueBtn = s.status === "draft"
+      ? `<button class="success" data-issue="${sid}">签发</button>` : "";
+    tr.innerHTML = `<td class="code">${sid}</td>`
       + `<td class="code"><span class="pill ${s.status}">`
       + (s.status === "issued" ? "已签发" : "草稿") + "</span></td>"
-      + `<td class="code">${s.created_at}</td>`
-      + `<td class="code">${s.issued_at || "—"}</td>`
-      + `<td class="code"><button class="secondary" data-id="${s.sheet_id}">`
-      + "按单号复算</button></td>";
+      + `<td class="code">${escHtml(s.created_at)}</td>`
+      + `<td class="code">${escHtml(s.issued_at || "—")}</td>`
+      + `<td class="code"><button class="secondary" data-id="${sid}">`
+      + `按单号复算</button>${issueBtn}</td>`;
     tb.appendChild(tr);
   }
-  tb.querySelectorAll("button").forEach(btn =>
-    btn.addEventListener("click", () => viewSheet(btn.dataset.id)));
+  tb.querySelectorAll("button").forEach(btn => {
+    if (btn.dataset.issue) {
+      btn.addEventListener("click", () => issueSheet(btn.dataset.issue));
+    } else {
+      btn.addEventListener("click", () => viewSheet(btn.dataset.id));
+    }
+  });
 }
 
 $("btnRefreshSheets").addEventListener("click", () =>

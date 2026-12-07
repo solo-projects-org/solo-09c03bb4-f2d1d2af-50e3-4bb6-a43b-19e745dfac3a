@@ -15,6 +15,7 @@ import json
 import math
 import uuid
 from datetime import datetime
+from typing import Any
 
 from flask import Blueprint, jsonify, render_template, request
 
@@ -228,6 +229,165 @@ def trial():
         "params": params,
         "snapshot": snapshot,
         "result": result,
+    })
+
+
+# --------------------------------------------- 试算工作台:取数 / 预览 / 保存草稿
+# 与上面的旧 /api/trial 不同:工作台把「取摘要」「调参预览」「保存入库」拆成三步。
+# 取数只在选定实验室变化或主动重取时发生一次(单条 IN 查询锁定批次);
+# 调参预览只回传锁定批次做纯计算,不再读 SQLite,保证同一批数据试多组参数;
+# 只有 /api/drafts 会写 sheets 表,且保存前做版本闸门。
+def _normalize_batch(raw: Any, *, require_version: bool) -> list[dict]:
+    """校验前端回传的锁定批次摘要(形状同 /api/trial/fetch 的 labs)。"""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("本批摘要为空:请先选定实验室并取齐摘要")
+    if len(raw) > 200:
+        raise ValueError("单次试算最多选择 200 个实验室")
+    batch: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        # 复用上报摘要的严格校验:缺项 / n 非正整数 / NaN / Inf / 布尔均拒
+        clean = _validate_payload(item)
+        code = clean["lab_code"]
+        if code in seen:
+            raise ValueError(f"本批摘要中实验室 {code} 重复")
+        seen.add(code)
+        version = item.get("version") if isinstance(item, dict) else None
+        if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
+            if require_version:
+                raise ValueError(
+                    f"实验室 {code} 的快照缺少有效版本号,请重新取数后再保存")
+            version = None
+        clean["version"] = version if version is not None else 1
+        if isinstance(item, dict) and isinstance(item.get("updated_at"), str):
+            clean["updated_at"] = item["updated_at"]
+        batch.append(clean)
+    return batch
+
+
+def _version_drift(db, batch: list[dict]) -> list[dict]:
+    """把批次快照版本与库内当前版本逐条比对,只返回所选室的变动清单。"""
+    codes = [lab["lab_code"] for lab in batch]
+    placeholders = ",".join("?" for _ in codes)
+    rows = db.execute(
+        f"SELECT lab_code, version FROM labs WHERE lab_code IN ({placeholders})",
+        codes,
+    ).fetchall()
+    current = {r["lab_code"]: r["version"] for r in rows}
+    stale: list[dict] = []
+    for lab in batch:
+        code = lab["lab_code"]
+        snap_version = lab.get("version")
+        cur_version = current.get(code)
+        if cur_version is None:
+            stale.append({"lab_code": code,
+                          "reason": "实验室记录已不存在"})
+        elif snap_version is not None and cur_version != snap_version:
+            stale.append({
+                "lab_code": code,
+                "trial_version": snap_version,
+                "current_version": cur_version,
+                "reason": "取数后该实验室已成功换报,请重新取数后再保存",
+            })
+    return stale
+
+
+@bp.post("/api/trial/fetch")
+@bp.post("/api/labs/fetch")
+def trial_fetch():
+    """选定实验室后一次性从 SQLite 取齐所选室已提交摘要(一条 IN 查询),
+    返回带各室 version 的锁定批次。换室或主动重取时才再次调用本接口。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _err("请求体必须是 JSON 对象")
+    try:
+        labs = _fetch_labs(data.get("lab_codes") or [])
+    except ValueError as exc:
+        return _err(str(exc))
+    return jsonify({
+        "ok": True,
+        "fetched_at": _now(),
+        "lab_codes": [lab["lab_code"] for lab in labs],
+        "labs": labs,
+    })
+
+
+@bp.post("/api/trial/preview")
+@bp.post("/api/preview")
+def trial_preview():
+    """沿用锁定批次 + 当前四个参数,按 stats.compute 原口径返回完整结果。
+    纯计算、不读库、不入库;前端用请求序号丢弃迟到响应。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _err("请求体必须是 JSON 对象")
+    try:
+        params = validate_params(data.get("params"))
+        batch = _normalize_batch(data.get("labs"), require_version=False)
+        result = compute(batch, params)
+    except ValueError as exc:
+        return _err(str(exc))
+    return jsonify({
+        "ok": True,
+        "params": params,
+        "labs": batch,
+        "result": result,
+    })
+
+
+@bp.post("/api/drafts")
+@bp.post("/api/trial/save")
+def save_draft():
+    """「保存为草稿」:把当前预览对应的批次摘要与参数入库为一张草稿单。
+
+    - 保存前做版本闸门:所选室取数后若已成功换报(版本变化/记录消失),
+      返回 409 并列出变动实验室,本次不建单;
+    - 未选实验室换报、或换报被服务端退回(版本不变)均不拦截;
+    - 入库 result 由服务端用同一份摘要与参数当场重算,
+      保证单内摘要、参数、结果与当前预览相符。
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _err("请求体必须是 JSON 对象")
+    try:
+        params = validate_params(data.get("params"))
+        batch = _normalize_batch(data.get("labs"), require_version=True)
+    except ValueError as exc:
+        return _err(str(exc))
+
+    db = get_db()
+    stale = _version_drift(db, batch)
+    if stale:
+        return _err(
+            "保存被拒绝:所选实验室在取数后已成功换报,请按变动提示重新取数、"
+            "等待新结果后再保存;本次未创建草稿",
+            409, stale=stale, need_refetch=True)
+
+    try:
+        result = compute(batch, params)
+    except ValueError as exc:
+        return _err(str(exc))
+
+    snapshot = [{k: lab[k] for k in
+                 ("lab_code", "n", "sum_x", "sum_y", "sum_xx", "sum_yy",
+                  "sum_xy", "version")} for lab in batch]
+    sheet_id = _new_sheet_id()
+    now = _now()
+    db.execute(
+        "INSERT INTO sheets (sheet_id, status, params, labs, result,"
+        " created_at, issued_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        (sheet_id, "draft", json.dumps(params), json.dumps(snapshot),
+         json.dumps(result), now),
+    )
+    db.commit()
+    return jsonify({
+        "ok": True,
+        "sheet_id": sheet_id,
+        "status": "draft",
+        "created_at": now,
+        "params": params,
+        "snapshot": snapshot,
+        "result": result,
+        "message": f"草稿 {sheet_id} 已保存:单内摘要、参数与结果均与当前预览一致",
     })
 
 

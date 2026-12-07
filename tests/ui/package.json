@@ -1,0 +1,12 @@
+{
+  "name": "metrology-ui-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "试算工作台的可选 Playwright 真实浏览器核对(乱序响应/保存闸门/409 提示)",
+  "scripts": {
+    "check": "node trial_ui_check.cjs"
+  },
+  "dependencies": {
+    "playwright": "^1.56.1"
+  }
+}

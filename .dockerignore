@@ -1,0 +1,31 @@
+# 版本控制与本地虚拟环境
+.git/
+.gitignore
+.venv/
+venv/
+env/
+
+# 本沙箱自测工具链(私有 pip/Playwright/解包的系统库/演示产物),不进镜像
+.tooling/
+node_modules/
+tests/ui/node_modules/
+
+# Python 缓存与本地数据库
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+
+# 测试与文档不参与镜像运行(Dockerfile 只 COPY requirements/app/run.py)
+tests/
+scripts/
+README.md
+DEMO*.md
+
+# 编辑器/系统杂项
+.vscode/
+.idea/
+.DS_Store
