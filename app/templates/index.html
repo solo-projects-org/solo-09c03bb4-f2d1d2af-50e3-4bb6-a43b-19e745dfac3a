@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>量具比对核查 · 实验室内波动与实验室间偏移分解</title>
+  <style>
+    :root {
+      --blue: #1f5fae; --light: #eef3fa; --border: #cdd7e4;
+      --green: #1a7f4b; --red: #b3261e; --amber: #a0640a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: "PingFang SC", "Microsoft YaHei",
+        "Noto Sans CJK SC", sans-serif;
+      background: #f6f8fb; color: #1c2733; line-height: 1.5;
+    }
+    header { background: var(--blue); color: #fff; padding: 16px 24px; }
+    header h1 { margin: 0; font-size: 20px; }
+    header p { margin: 6px 0 0; font-size: 13px; opacity: .9; }
+    main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 60px; }
+    section.card {
+      background: #fff; border: 1px solid var(--border);
+      border-radius: 10px; padding: 18px 20px; margin-bottom: 20px;
+    }
+    h2 { font-size: 17px; margin: 0 0 12px; color: var(--blue); }
+    h3 { font-size: 14px; margin: 16px 0 8px; }
+    label { font-size: 13px; color: #445; }
+    input[type=number], input[type=text] {
+      width: 100%; padding: 7px 9px; border: 1px solid var(--border);
+      border-radius: 6px; font-size: 13px;
+    }
+    input.invalid { border-color: var(--red); background: #fdf1f0; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td {
+      border: 1px solid var(--border); padding: 6px 9px; text-align: right;
+    }
+    th { background: var(--light); font-weight: 600; }
+    td.code, th.code { text-align: left; }
+    tr.total td { font-weight: 700; background: #f4f8fd; }
+    .grid { display: grid; gap: 10px 14px; }
+    .grid-3 { grid-template-columns: repeat(3, 1fr); }
+    .grid-4 { grid-template-columns: repeat(4, 1fr); }
+    .grid-7 { grid-template-columns: repeat(7, 1fr); }
+    @media (max-width: 900px) {
+      .grid-3, .grid-4, .grid-7 { grid-template-columns: repeat(2, 1fr); }
+    }
+    button {
+      padding: 8px 16px; border: 0; border-radius: 6px;
+      background: var(--blue); color: #fff; font-size: 13px;
+      cursor: pointer; margin-right: 8px;
+    }
+    button.secondary { background: #5a6b7e; }
+    button.success { background: var(--green); }
+    button:disabled { background: #9fb0c2; cursor: not-allowed; }
+    .msg {
+      padding: 10px 14px; border-radius: 8px; margin: 10px 0;
+      font-size: 13px; display: none; white-space: pre-wrap;
+    }
+    .msg.show { display: block; }
+    .msg.ok { background: #e7f5ec; color: var(--green);
+      border: 1px solid #b6dcc4; }
+    .msg.err { background: #fbeae9; color: var(--red);
+      border: 1px solid #e6bcb9; }
+    .msg.warn { background: #fdf3e2; color: var(--amber);
+      border: 1px solid #ecd6ad; }
+    .muted { color: #6b7886; font-size: 12px; }
+    .pill {
+      display: inline-block; padding: 2px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 600;
+    }
+    .pill.draft { background: #e8eef6; color: #35506e; }
+    .pill.issued { background: #e2f3e9; color: var(--green); }
+    .lab-list { max-height: 230px; overflow: auto;
+      border: 1px solid var(--border); border-radius: 8px; }
+    .lab-list table { border: 0; }
+    .lab-list th, .lab-list td { border-color: #e4e9f0; }
+    .kv { display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 10px; margin: 10px 0; }
+    .kv .box { background: var(--light); border-radius: 8px;
+      padding: 10px 12px; }
+    .kv .box .v { font-size: 18px; font-weight: 700; }
+    .kv .box .k { font-size: 12px; color: #567; }
+    .formula {
+      background: #f7f9fc; border: 1px dashed var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 12px;
+      color: #445; margin: 8px 0;
+    }
+    code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>计量中心 · 多实验室新旧量具比对核查</h1>
+  <p>按实验室保存配对充分统计量;差值 d = 换算后新量具读数 − 换算后旧量具读数;
+    把差值相对总体平均差的平方和分解为<strong>实验室内波动</strong>与<strong>实验室间偏移</strong>。</p>
+</header>
+<main>
+  <div id="globalMsg" class="msg"></div>
+
+  <!-- 1. 实验室摘要 -->
+  <section class="card">
+    <h2>① 实验室配对摘要上报(同一实验室换报为整份替换)</h2>
+    <p class="muted">
+      必填:实验室编号、配对数 n(正整数)、旧量具和 Σx、新量具和 Σy、
+      平方和 Σx²、Σy²、乘积和 Σxy。缺项或 n 非法时服务端退回,原数据不变。
+    </p>
+    <div class="grid grid-7">
+      <label>实验室编号
+        <input type="text" id="f_code" placeholder="如 L1"></label>
+      <label>配对数 n
+        <input type="number" id="f_n" min="1" step="1" placeholder="正整数"></label>
+      <label>Σx(旧量具和)
+        <input type="number" step="any" id="f_sum_x"></label>
+      <label>Σy(新量具和)
+        <input type="number" step="any" id="f_sum_y"></label>
+      <label>Σx²
+        <input type="number" step="any" id="f_sum_xx"></label>
+      <label>Σy²
+        <input type="number" step="any" id="f_sum_yy"></label>
+      <label>Σxy
+        <input type="number" step="any" id="f_sum_xy"></label>
+    </div>
+    <p style="margin:12px 0 0">
+      <button id="btnSubmitLab">上报 / 整份替换</button>
+      <button class="secondary" id="btnLoadSamples">载入网页样例(4 室)</button>
+      <button class="secondary" id="btnRefreshLabs">刷新列表</button>
+    </p>
+    <h3>已保存实验室</h3>
+    <div class="lab-list">
+      <table id="labTable">
+        <thead><tr>
+          <th class="code">实验室</th><th>n</th><th>Σx</th><th>Σy</th>
+          <th>Σx²</th><th>Σy²</th><th>Σxy</th><th>版本</th><th>更新时间</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div id="sampleBox" style="display:none">
+      <h3>样例原始配对(可逐对核对摘要)</h3>
+      <div id="sampleContent"></div>
+    </div>
+  </section>
+
+  <!-- 2. 试算 -->
+  <section class="card">
+    <h2>② 勾选实验室并填写线性换算参数,试算平方和分解</h2>
+    <div class="formula">
+      换算:旧量具 <code>X = a_old·x + b_old</code>,
+      新量具 <code>Y = a_new·y + b_new</code>,差值 <code>d = Y − X</code>。
+      参数为本次核查单全局参数,对所有勾选实验室生效。
+    </div>
+    <div class="grid grid-4">
+      <label>a_old(旧量具斜率)<input type="number" step="any" id="p_a_old" value="1"></label>
+      <label>b_old(旧量具截距)<input type="number" step="any" id="p_b_old" value="0"></label>
+      <label>a_new(新量具斜率)<input type="number" step="any" id="p_a_new" value="1"></label>
+      <label>b_new(新量具截距)<input type="number" step="any" id="p_b_new" value="0"></label>
+    </div>
+    <p style="margin:10px 0 4px"><label><input type="checkbox" id="chkAll"> 全选/全不选</label></p>
+    <div id="checkLabs" class="lab-list"></div>
+    <p style="margin:12px 0 0">
+      <button id="btnTrial">试算</button>
+      <span class="muted">试算生成草稿核查单,保存当时的实验室摘要快照与参数。</span>
+    </p>
+    <div id="trialResult" style="display:none">
+      <div class="kv">
+        <div class="box"><div class="k">总体平均差 d̄</div>
+          <div class="v" id="r_mean"></div></div>
+        <div class="box"><div class="k">总平方和 SS_total</div>
+          <div class="v" id="r_ss_total"></div></div>
+        <div class="box"><div class="k">实验室内波动 SS_within</div>
+          <div class="v" id="r_ss_within"></div></div>
+        <div class="box"><div class="k">实验室间偏移 SS_between</div>
+          <div class="v" id="r_ss_between"></div></div>
+      </div>
+      <table id="decompTable">
+        <thead><tr>
+          <th class="code">实验室</th><th>n</th><th>Σd</th><th>室平均 d̄ᵢ</th>
+          <th>与总均值偏差</th><th>室内波动贡献</th><th>室间偏移贡献</th>
+          <th>本室合计</th><th>室内占比</th><th>室间占比</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="muted" id="decompNote"></p>
+      <p style="margin-top:12px">
+        <button class="success" id="btnIssue">签发核查单</button>
+        <span id="draftInfo" class="muted"></span>
+      </p>
+    </div>
+  </section>
+
+  <!-- 3. 核查单 -->
+  <section class="card">
+    <h2>③ 核查单列表与旧单复算</h2>
+    <p>
+      <button class="secondary" id="btnRefreshSheets">刷新核查单列表</button>
+    </p>
+    <table id="sheetTable">
+      <thead><tr>
+        <th class="code">单号</th><th class="code">状态</th>
+        <th class="code">创建时间</th><th class="code">签发时间</th>
+        <th class="code">操作</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div id="sheetDetail" style="display:none"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentDraftId = null;
+let currentSamples = null;
+
+function showMsg(text, kind = "ok") {
+  const el = $("globalMsg");
+  el.textContent = text;
+  el.className = "msg show " + kind;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function fmt(v, digits = 6) {
+  if (v === null || v === undefined) return "—";
+  if (typeof v !== "number") return String(v);
+  if (Number.isInteger(v)) return String(v);
+  return v.toFixed(digits);
+}
+async function api(url, options = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json" }, ...options,
+  });
+  let body = null;
+  try { body = await res.json(); } catch (e) { /* 非 JSON */ }
+  if (!res.ok || (body && body.ok === false)) {
+    const err = new Error((body && body.error) || `HTTP ${res.status}`);
+    err.body = body; err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+/* ---------------- 实验室 ---------------- */
+async function loadLabs() {
+  const data = await api("/api/labs");
+  const tb = $("labTable").querySelector("tbody");
+  tb.innerHTML = "";
+  for (const lab of data.labs) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="code">${lab.lab_code}</td>`
+      + `<td>${lab.n}</td><td>${fmt(lab.sum_x)}</td><td>${fmt(lab.sum_y)}</td>`
+      + `<td>${fmt(lab.sum_xx)}</td><td>${fmt(lab.sum_yy)}</td>`
+      + `<td>${fmt(lab.sum_xy)}</td><td>v${lab.version}</td>`
+      + `<td>${lab.updated_at}</td>`;
+    tb.appendChild(tr);
+  }
+  renderCheckboxes(data.labs);
+}
+
+function renderCheckboxes(labs) {
+  const box = $("checkLabs");
+  if (!labs.length) {
+    box.innerHTML = '<p class="muted" style="padding:10px">暂无实验室,请先上报或载入样例。</p>';
+    return;
+  }
+  const prev = new Set(
+    [...box.querySelectorAll("input[type=checkbox]")].filter(c => c.checked)
+      .map(c => c.value)
+  );
+  box.innerHTML = "";
+  const table = document.createElement("table");
+  table.innerHTML = "<thead><tr><th></th><th class='code'>实验室</th>"
+    + "<th>n</th><th>版本</th></tr></thead>";
+  const tb = document.createElement("tbody");
+  for (const lab of labs) {
+    const tr = document.createElement("tr");
+    const checked = prev.size === 0 || prev.has(lab.lab_code);
+    tr.innerHTML = `<td><input type="checkbox" class="labChk" value="${lab.lab_code}"`
+      + (prev.size === 0 ? " checked" : (checked ? " checked" : "")) + "></td>"
+      + `<td class="code">${lab.lab_code}</td><td>${lab.n}</td>`
+      + `<td>v${lab.version}</td>`;
+    tb.appendChild(tr);
+  }
+  table.appendChild(tb);
+  box.appendChild(table);
+}
+
+$("btnSubmitLab").addEventListener("click", async () => {
+  const ids = ["f_code", "f_n", "f_sum_x", "f_sum_y",
+               "f_sum_xx", "f_sum_yy", "f_sum_xy"];
+  ids.forEach(id => $(id).classList.remove("invalid"));
+  const payload = {
+    lab_code: $("f_code").value.trim(),
+    n: $("f_n").value === "" ? null : Number($("f_n").value),
+    sum_x: $("f_sum_x").value === "" ? null : Number($("f_sum_x").value),
+    sum_y: $("f_sum_y").value === "" ? null : Number($("f_sum_y").value),
+    sum_xx: $("f_sum_xx").value === "" ? null : Number($("f_sum_xx").value),
+    sum_yy: $("f_sum_yy").value === "" ? null : Number($("f_sum_yy").value),
+    sum_xy: $("f_sum_xy").value === "" ? null : Number($("f_sum_xy").value),
+  };
+  try {
+    const data = await api("/api/labs", {
+      method: "POST", body: JSON.stringify(payload),
+    });
+    showMsg(data.message + `(当前版本 v${data.lab.version})。`
+      + "若该实验室在已试算未签发的核查单中,签发前需重新试算。", "ok");
+    await loadLabs();
+  } catch (e) {
+    showMsg(e.message, "err");
+  }
+});
+
+$("btnRefreshLabs").addEventListener("click", () =>
+  loadLabs().catch(e => showMsg(e.message, "err")));
+
+$("btnLoadSamples").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/samples/load", { method: "POST" });
+    showMsg("样例已载入数据库:" + data.loaded.map(x =>
+      `${x.lab_code}(v${x.version})`).join("、"), "ok");
+    await Promise.all([loadLabs(), loadSamplesView(), loadSheets()]);
+  } catch (e) { showMsg(e.message, "err"); }
+});
+
+async function loadSamplesView() {
+  const data = await api("/api/samples");
+  currentSamples = data;
+  $("sampleBox").style.display = "block";
+  $("sampleContent").innerHTML = data.labs.map(lab => {
+    const rows = lab.pairs.map((p, i) =>
+      `<tr><td>${i + 1}</td><td>${fmt(p.x, 3)}</td><td>${fmt(p.y, 3)}</td></tr>`
+    ).join("");
+    return `<h3 style="margin-bottom:4px">${lab.lab_code}(n=${lab.n})</h3>`
+      + "<table style='max-width:420px'><thead><tr><th>件号</th>"
+      + "<th>旧量具 x</th><th>新量具 y</th></tr></thead>"
+      + `<tbody>${rows}</tbody></table>`;
+  }).join("");
+}
+
+/* ---------------- 试算 ---------------- */
+$("chkAll").addEventListener("change", (e) => {
+  document.querySelectorAll(".labChk").forEach(c => c.checked = e.target.checked);
+});
+
+function readParams() {
+  const get = (id) => {
+    const v = $(id).value;
+    if (v === "" || !Number.isFinite(Number(v))) {
+      const err = new Error(`参数 ${id} 缺失或不是有限数值`);
+      throw err;
+    }
+    return Number(v);
+  };
+  return {
+    a_old: get("p_a_old"), b_old: get("p_b_old"),
+    a_new: get("p_a_new"), b_new: get("p_b_new"),
+  };
+}
+
+$("btnTrial").addEventListener("click", async () => {
+  const codes = [...document.querySelectorAll(".labChk:checked")]
+    .map(c => c.value);
+  let params;
+  try { params = readParams(); } catch (e) { showMsg(e.message, "err"); return; }
+  try {
+    const data = await api("/api/trial", {
+      method: "POST",
+      body: JSON.stringify({ lab_codes: codes, params }),
+    });
+    currentDraftId = data.sheet_id;
+    renderTrial(data);
+    showMsg(`试算完成,草稿核查单 ${data.sheet_id} 已生成。确认无误后可签发。`, "ok");
+    await loadSheets();
+  } catch (e) { showMsg(e.message, "err"); }
+});
+
+function renderTrial(data) {
+  const r = data.result;
+  $("trialResult").style.display = "block";
+  $("r_mean").textContent = fmt(r.grand_mean_diff);
+  $("r_ss_total").textContent = fmt(r.ss_total);
+  $("r_ss_within").textContent = fmt(r.ss_within)
+    + ` (${fmt(r.within_pct, 2)}%)`;
+  $("r_ss_between").textContent = fmt(r.ss_between)
+    + ` (${fmt(r.between_pct, 2)}%)`;
+
+  const tb = $("decompTable").querySelector("tbody");
+  tb.innerHTML = r.per_lab.map(row =>
+    `<tr><td class="code">${row.lab_code}</td><td>${row.n}</td>`
+    + `<td>${fmt(row.sum_d)}</td><td>${fmt(row.mean_d)}</td>`
+    + `<td>${fmt(row.deviation_from_grand_mean)}</td>`
+    + `<td>${fmt(row.within_ss)}</td><td>${fmt(row.between_ss)}</td>`
+    + `<td>${fmt(row.total_ss)}</td>`
+    + `<td>${fmt(row.within_pct, 2)}%</td>`
+    + `<td>${fmt(row.between_pct, 2)}%</td></tr>`
+  ).join("")
+    + `<tr class="total"><td class="code">合计</td><td>${r.total_pairs}</td>`
+    + `<td>—</td><td>${fmt(r.grand_mean_diff)}</td><td>—</td>`
+    + `<td>${fmt(r.ss_within)}</td><td>${fmt(r.ss_between)}</td>`
+    + `<td>${fmt(r.ss_total)}</td>`
+    + `<td>${fmt(r.within_pct, 2)}%</td>`
+    + `<td>${fmt(r.between_pct, 2)}%</td></tr>`;
+
+  const fLine = r.f_ratio === null
+    ? "单实验室时无室间自由度,F 比不适用。"
+    : `室间均方 MS_between=${fmt(r.ms_between)},`
+      + `室内均方 MS_within=${fmt(r.ms_within)},F=${fmt(r.f_ratio, 4)}`
+      + `(自由度 ${r.df_between}/${r.df_within})。`;
+  $("decompNote").textContent =
+    "恒等关系:各室室内贡献之和 = SS_within,"
+    + "各室室间贡献之和 = SS_between,两者相加 = SS_total。" + fLine;
+  $("draftInfo").textContent = `当前草稿单号:${data.sheet_id}`;
+  $("btnIssue").disabled = false;
+}
+
+/* ---------------- 签发 ---------------- */
+$("btnIssue").addEventListener("click", async () => {
+  if (!currentDraftId) return;
+  try {
+    const data = await api(`/api/sheets/${currentDraftId}/issue`,
+      { method: "POST" });
+    showMsg(`核查单 ${data.sheet_id} 已签发,时间 ${data.issued_at}。`
+      + "旧单可凭单号用原摘要与参数复算。", "ok");
+    currentDraftId = null;
+    $("btnIssue").disabled = true;
+    await loadSheets();
+  } catch (e) {
+    if (e.status === 409 && e.body && e.body.stale) {
+      showMsg(e.message + "\n变化实验室:" + e.body.stale.map(s =>
+        `${s.lab_code}(v${s.trial_version} → v${s.current_version})`
+      ).join("、") + "\n请重新试算后再签发(未选实验室换报不影响本单)。", "err");
+    } else {
+      showMsg(e.message, "err");
+    }
+  }
+});
+
+/* ---------------- 核查单 ---------------- */
+async function loadSheets() {
+  const data = await api("/api/sheets");
+  const tb = $("sheetTable").querySelector("tbody");
+  tb.innerHTML = data.sheets.length ? "" :
+    '<tr><td colspan="5" class="muted">暂无核查单</td></tr>';
+  for (const s of data.sheets) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="code">${s.sheet_id}</td>`
+      + `<td class="code"><span class="pill ${s.status}">`
+      + (s.status === "issued" ? "已签发" : "草稿") + "</span></td>"
+      + `<td class="code">${s.created_at}</td>`
+      + `<td class="code">${s.issued_at || "—"}</td>`
+      + `<td class="code"><button class="secondary" data-id="${s.sheet_id}">`
+      + "按单号复算</button></td>";
+    tb.appendChild(tr);
+  }
+  tb.querySelectorAll("button").forEach(btn =>
+    btn.addEventListener("click", () => viewSheet(btn.dataset.id)));
+}
+
+$("btnRefreshSheets").addEventListener("click", () =>
+  loadSheets().catch(e => showMsg(e.message, "err")));
+
+async function viewSheet(sheetId) {
+  try {
+    const d = await api(`/api/sheets/${sheetId}`);
+    const r = d.recomputed_result;
+    const labRows = r.per_lab.map(row =>
+      `<tr><td class="code">${row.lab_code}</td><td>${row.n}</td>`
+      + `<td>${fmt(row.mean_d)}</td><td>${fmt(row.within_ss)}</td>`
+      + `<td>${fmt(row.between_ss)}</td><td>${fmt(row.total_ss)}</td></tr>`
+    ).join("");
+    const snapRows = d.snapshot.map(s =>
+      `<tr><td class="code">${s.lab_code}</td><td>v${s.version}</td><td>${s.n}</td>`
+      + `<td>${fmt(s.sum_x)}</td><td>${fmt(s.sum_y)}</td>`
+      + `<td>${fmt(s.sum_xx)}</td><td>${fmt(s.sum_yy)}</td>`
+      + `<td>${fmt(s.sum_xy)}</td></tr>`
+    ).join("");
+    $("sheetDetail").style.display = "block";
+    $("sheetDetail").innerHTML =
+      `<h3>${d.sheet_id} <span class="pill ${d.status}">`
+      + (d.status === "issued" ? "已签发" : "草稿") + "</span></h3>"
+      + `<p class="muted">创建 ${d.created_at};签发 ${d.issued_at || "—"}</p>`
+      + `<div class="msg show ${d.recompute_matches ? "ok" : "err"}">`
+      + (d.recompute_matches
+        ? "用保存的原摘要与参数当场复算,与签发时结果一致(恒等核对通过)。"
+        : "复算结果与保存结果不一致,请检查数据!") + "</div>"
+      + "<h3>保存的换算参数</h3>"
+      + `<p class="muted">X = ${fmt(d.params.a_old)}·x + ${fmt(d.params.b_old)};`
+      + ` Y = ${fmt(d.params.a_new)}·y + ${fmt(d.params.b_new)};d = Y − X</p>`
+      + "<h3>保存的实验室摘要快照</h3>"
+      + "<table><thead><tr><th class='code'>实验室</th><th>版本</th><th>n</th>"
+      + "<th>Σx</th><th>Σy</th><th>Σx²</th><th>Σy²</th><th>Σxy</th></tr></thead>"
+      + `<tbody>${snapRows}</tbody></table>`
+      + "<h3>复算分解结果</h3>"
+      + `<div class="kv"><div class="box"><div class="k">总体平均差 d̄</div>`
+      + `<div class="v">${fmt(r.grand_mean_diff)}</div></div>`
+      + `<div class="box"><div class="k">SS_total</div><div class="v">${fmt(r.ss_total)}</div></div>`
+      + `<div class="box"><div class="k">SS_within(室内)</div><div class="v">${fmt(r.ss_within)}</div></div>`
+      + `<div class="box"><div class="k">SS_between(室间)</div><div class="v">${fmt(r.ss_between)}</div></div></div>`
+      + "<table><thead><tr><th class='code'>实验室</th><th>n</th>"
+      + "<th>室平均 d̄ᵢ</th><th>室内贡献</th><th>室间贡献</th><th>合计</th></tr></thead>"
+      + `<tbody>${labRows}</tbody></table>`;
+  } catch (e) { showMsg(e.message, "err"); }
+}
+
+/* ---------------- 初始化 ---------------- */
+(async function init() {
+  try {
+    await loadLabs();
+    await loadSheets();
+    const s = await api("/api/samples");
+    currentSamples = s;
+    loadSamplesView();
+  } catch (e) {
+    showMsg("初始化失败:" + e.message, "err");
+  }
+})();
+</script>
+</body>
+</html>

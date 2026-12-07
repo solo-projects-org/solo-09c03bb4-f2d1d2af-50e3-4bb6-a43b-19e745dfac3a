@@ -1,0 +1,13 @@
+services:
+  metrology:
+    build: .
+    image: metrology-compare:latest
+    container_name: metrology-compare
+    ports:
+      - "8000:8000"
+    volumes:
+      - metrology-data:/data
+    restart: unless-stopped
+
+volumes:
+  metrology-data:
